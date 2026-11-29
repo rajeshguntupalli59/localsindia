@@ -154,6 +154,13 @@
       "kind": "guide",
       "topicTemplateId": "hire-reliable-help",
       "publishedAt": "2026-11-22T10:34:53Z"
+    },
+    {
+      "citySlug": "bengaluru",
+      "category": "fashion",
+      "kind": "directory",
+      "topicTemplateId": "directory-fashion",
+      "publishedAt": "2026-11-29T11:17:31Z"
     }
   ]
 }
