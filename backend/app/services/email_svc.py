@@ -226,3 +226,25 @@ async def send_claim_invite_email(to: str, business_name: str, city_name: str,
             f"Not interested? Unsubscribe: {unsubscribe_url}")
     return await send_email(to, f"{business_name} is listed on LocalsIndia — claim it free", html, text,
                             from_email=SUPPORT_EMAIL)
+
+
+async def send_claim_reminder_email(to: str, business_name: str, city_name: str,
+                                    business_url: str, unsubscribe_url: str) -> bool:
+    """The ONE follow-up to a claim invite (daily claim-reminders cron). Shorter than the invite."""
+    from html import escape
+    name, city = escape(business_name), escape(city_name)
+    html = _base_template(
+        f"A quick reminder about {name}",
+        f"""<p>Namaste! Last month we let you know that <strong>{name}</strong> is listed for free on LocalsIndia, the local directory for {city}.</p>
+        <p>It's still waiting for its owner. Claim it free in about 2 minutes to keep your phone number and timings correct for customers.</p>
+        <p><a class="btn" href="{business_url}">Claim {name} →</a></p>
+        <p style="font-size:13px">This is our only reminder. We won't email you about this again.</p>"""
+    ).replace('<a href="https://localsindia.com/unsubscribe" style="color:#9ca3af">Unsubscribe</a>',
+              f'<a href="{unsubscribe_url}" style="color:#9ca3af">Unsubscribe — don\'t email us again</a>')
+    text = (f"Namaste! Last month we let you know that {business_name} is listed for free on LocalsIndia, "
+            f"the local directory for {city_name}.\n\n"
+            f"It's still waiting for its owner. Claim it free in about 2 minutes: {business_url}\n\n"
+            f"This is our only reminder. We won't email you about this again.\n\n"
+            f"Not interested? Unsubscribe: {unsubscribe_url}")
+    return await send_email(to, f"Reminder: claim {business_name} on LocalsIndia (free)", html, text,
+                            from_email=SUPPORT_EMAIL)

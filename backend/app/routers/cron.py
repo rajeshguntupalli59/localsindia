@@ -41,6 +41,18 @@ async def claim_invites(
     return await send_daily_invites(db, limit)
 
 
+@router.post("/claim-reminders")
+async def claim_reminders(
+    limit: int = Query(25, ge=1, le=50),
+    _: None = Depends(_check_secret),
+    db: AsyncSession = Depends(get_db),
+):
+    """One reminder per address that got a single claim invite 30+ days ago and never claimed.
+    Shares the 100/day cap with first invites; the workflow calls this after them."""
+    from app.routers.business_outreach import send_daily_reminders
+    return await send_daily_reminders(db, limit)
+
+
 @router.post("/email-bounces")
 async def email_bounces(
     days: int = Query(7, ge=1, le=30),

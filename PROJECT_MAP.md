@@ -123,6 +123,9 @@ The original 5 cron-scheduled workflows were manually triggered and verified wor
 
 ## 6. Changelog (dated, most recent first — append here after notable sessions)
 
+### 2026-11-30 — Claim reminder emails
+- All first invites sent (`addresses_left: 0`). New `POST /cron/claim-reminders` + step in `claim-invites.yml`: ONE shorter reminder per address that got exactly one claim email 30+ days ago and still hasn't claimed/closed/unsubscribed/bounced; shares the 100/day auto cap. Logged as `email_sent` note "Auto claim reminder to …" (bounce matching works unchanged). First reminders due ~12-05 (invites began 11-05). Tests in `test_claim_invites_cron.py` (+3).
+
 ### 2026-11-30 — Scanner bursts stalling backend (slow-response/5xx alerts)
 - Cause 1 (fixed): vulnerability scanners hit `www.localsindia.com/.env`, `/keycloak.json`… → treated as `[city]` slug. Layout's notFound() didn't stop it (Next renders layout + page in parallel), so each probe fired ~10 backend calls → 700–830 req/min bursts (e.g. 03:54, 08:24 UTC) → 10–30s responses + 5xx. Fix: `lib/cityGuard.ts` `assertKnownCity()` (slug regex + cached city list) called in `[city]/layout.tsx` + `(home)/page.tsx` page AND generateMetadata. Tests `cityGuard.test.ts` (4).
 - Cause 2 (NOT code): daily ~16:27 UTC host-level memory spike (plan 77%→97% for ~15 min) while app itself uses ~160 MB and Kudu also starves — Azure platform on B1 worker, same minute daily for 14+ days. Postgres healthy throughout. Options: B2 plan (~2× cost) or accept.

@@ -27,3 +27,13 @@ jobs:
             SENT=$(python3 -c "import json;print(json.load(open('/tmp/r.json'))['sent'])")
             if [ "$SENT" = "0" ]; then break; fi
           done
+      - name: One reminder to addresses invited 30+ days ago that never claimed (same 100/day cap)
+        run: |
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            HTTP_STATUS=$(curl -s -m 200 -X POST -o /tmp/r.json -w "%{http_code}" \
+              "${{ secrets.BACKEND_URL }}/api/v1/cron/claim-reminders?secret=${{ secrets.CRON_SECRET }}&limit=10")
+            echo "reminder batch $i: HTTP $HTTP_STATUS $(cat /tmp/r.json)"
+            if [ "$HTTP_STATUS" != "200" ]; then exit 1; fi
+            SENT=$(python3 -c "import json;print(json.load(open('/tmp/r.json'))['sent'])")
+            if [ "$SENT" = "0" ]; then break; fi
+          done

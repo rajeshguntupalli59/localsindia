@@ -313,3 +313,96 @@ async def test_email_bounces_removes_dead_addresses(client, city, category, sent
     await engine.dispose()
     assert emails == {"A": None, "A2": None, "Keep": alive}
     assert len(notes) == 1 and notes[0].endswith("email removed)")
+
+
+# --- One-time reminder (claim-reminders cron) -------------------------------------------
+
+@pytest.fixture
+def reminded(monkeypatch):
+    out = []
+
+    async def fake_send(**kw):
+        out.append(kw)
+        return True
+    monkeypatch.setattr("app.routers.business_outreach.send_claim_reminder_email", fake_send)
+    return out
+
+
+async def _run_reminders(client, limit=50):
+    with patch.object(settings, "CRON_SECRET", SECRET):
+        r = await client.post(f"/api/v1/cron/claim-reminders?secret={SECRET}&limit={limit}")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def _drain_reminders(client, reminded, monkeypatch):
+    monkeypatch.setattr("app.routers.business_outreach.DAILY_AUTO_INVITES", 10 ** 6)
+    while (await _run_reminders(client))["sent"]:
+        pass
+    reminded.clear()
+
+
+@pytest.mark.asyncio
+async def test_reminder_once_only_to_due_unclaimed(client, admin_client, city, category, sent, reminded, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.models.business import Business
+    from app.models.business_outreach import BusinessOutreach
+    from app.routers.business_outreach import UNSUBSCRIBED
+    _, admin_user = admin_client
+    await _drain(client, sent, monkeypatch)
+    await _drain_reminders(client, reminded, monkeypatch)
+    t = uuid.uuid4().hex[:8]
+    old, recent = datetime.now(timezone.utc) - timedelta(days=31), datetime.now(timezone.utc) - timedelta(days=5)
+
+    def biz(name, email, owner=None):
+        return Business(city_id=city.id, category_id=category.id, name=name, email=f"{email}.{t}.in", owner_id=owner)
+
+    due, too_soon, twice = biz("Due", "x@due"), biz("Soon", "x@soon"), biz("Twice", "x@twice")
+    unsub, claimed, claimed_sib = biz("Unsub", "x@unsub"), biz("Claimed", "x@cl", owner=admin_user.id), biz("Sib", "x@cl")
+    never = biz("Never emailed", "x@never")   # first-invite queue's job, not the reminder's
+    await _add(due, too_soon, twice, unsub, claimed, claimed_sib, never)
+
+    def mail(b, when, note="Auto claim email"):
+        return BusinessOutreach(business_id=b.id, outcome="email_sent", note=f"{note} to {b.email}", created_at=when)
+    await _add(mail(due, old), mail(too_soon, recent), mail(twice, old), mail(twice, old),
+               mail(unsub, old), BusinessOutreach(business_id=unsub.id, outcome="not_interested", note=UNSUBSCRIBED),
+               mail(claimed_sib, old))
+
+    r = await _run_reminders(client)
+    assert [m["to"] for m in reminded] == [due.email]
+    assert r["sent"] == 1 and r["addresses_left"] == 0
+
+    reminded.clear()
+    assert (await _run_reminders(client))["sent"] == 0 and reminded == []   # never a second reminder
+
+
+@pytest.mark.asyncio
+async def test_reminders_share_daily_cap(client, city, category, sent, reminded, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.models.business import Business
+    from app.models.business_outreach import BusinessOutreach
+    today = await _drain(client, sent, monkeypatch)
+    await _drain_reminders(client, reminded, monkeypatch)
+    today += len(reminded)
+    t = uuid.uuid4().hex[:8]
+    old = datetime.now(timezone.utc) - timedelta(days=40)
+    shops = [Business(city_id=city.id, category_id=category.id, name=f"R{i}", email=f"r{i}@{t}.in") for i in range(3)]
+    await _add(*shops)
+    await _add(*[BusinessOutreach(business_id=b.id, outcome="email_sent", note=f"x to {b.email}", created_at=old)
+                 for b in shops])
+    # reminders count toward the same 100/day automatic total as first invites
+    monkeypatch.setattr("app.routers.business_outreach._sent_today",
+                        lambda db, auto_only: _const(today))
+    monkeypatch.setattr("app.routers.business_outreach.DAILY_AUTO_INVITES", today + 2)
+    r = await _run_reminders(client)
+    assert r["sent"] == 2 and r["addresses_left"] == 1
+
+
+async def _const(v):
+    return v
+
+
+@pytest.mark.asyncio
+async def test_reminder_needs_cron_secret(client):
+    r = await client.post("/api/v1/cron/claim-reminders?secret=wrong")
+    assert r.status_code in (403, 503)

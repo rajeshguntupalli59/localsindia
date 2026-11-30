@@ -25,7 +25,7 @@ from app.models.user import User
 from app.core.category_catalog import subcategory_entry
 from app.core.pagination import MAX_PAGE_SIZE
 from app.routers.business_claims import normalize_indian_mobile
-from app.services.email_svc import send_claim_invite_email
+from app.services.email_svc import send_claim_invite_email, send_claim_reminder_email
 
 router = APIRouter(prefix="/api/v1/admin/outreach", tags=["business-outreach"])
 public_router = APIRouter(prefix="/api/v1/outreach", tags=["business-outreach"])
@@ -37,6 +37,7 @@ STATUSES = ("todo", "follow_up", "closed", "claimed")
 PAGE_SIZE = 25
 EMAIL_COOLDOWN = timedelta(days=30)
 UNSUBSCRIBED = "Unsubscribed via email link"
+REMINDER_NOTE = "Auto claim reminder"   # note keeps the " to {email}" tail that bounce matching reads
 DAILY_AUTO_INVITES = 100  # GoDaddy mailbox caps ~250-500/day; site mail needs room too
 SITE = "https://www.localsindia.com"
 # Public API host for the unsubscribe link (BACKEND_URL isn't set on Azure; same fallback as the frontend)
@@ -243,7 +244,8 @@ async def send_outreach_email(
     return {"ok": True, "status": "follow_up"}
 
 
-async def _send_invite(db: AsyncSession, business: Business, admin_id) -> tuple[int, str] | None:
+async def _send_invite(db: AsyncSession, business: Business, admin_id,
+                       reminder: bool = False) -> tuple[int, str] | None:
     """Every guard + the send + the log row. Returns (http_status, reason) when not sent."""
     if not business.email:
         return 400, "This business has no email address"
@@ -273,13 +275,14 @@ async def _send_invite(db: AsyncSession, business: Business, admin_id) -> tuple[
     city = (await db.execute(select(City).where(City.id == business.city_id))).scalar_one()
     unsub = (f"{PUBLIC_API}/api/v1/outreach/unsubscribe"
              f"?b={business.id}&t={unsubscribe_token(business.id)}")
-    ok = await send_claim_invite_email(
+    send = send_claim_reminder_email if reminder else send_claim_invite_email
+    ok = await send(
         to=business.email, business_name=business.name, city_name=city.name,
         business_url=f"{SITE}/{city.slug}/businesses/{business.id}?claim=1", unsubscribe_url=unsub,
     )
     if not ok:
         return 502, "Email provider rejected the message — try again later"
-    who = "Claim email" if admin_id else "Auto claim email"
+    who = REMINDER_NOTE if reminder else ("Claim email" if admin_id else "Auto claim email")
     db.add(BusinessOutreach(business_id=business.id, admin_id=admin_id, outcome="email_sent",
                             note=f"{who} to {business.email}"))
     await db.commit()
@@ -290,14 +293,24 @@ async def send_daily_invites(db: AsyncSession, limit: int) -> dict:
     """Automatic invites (admin_id NULL): each address at most ONCE, ever. Skips claimed
     businesses, closed/unsubscribed ones, addresses shared with a claimed business, and
     businesses with a claim under review. Hyderabad first. Capped at DAILY_AUTO_INVITES/day."""
+    return await _send_batch(db, limit, await _invite_queue(db), reminder=False)
+
+
+async def send_daily_reminders(db: AsyncSession, limit: int) -> dict:
+    """ONE reminder per address, ever: addresses that got exactly one claim email at least
+    EMAIL_COOLDOWN ago and still haven't claimed. Shares the DAILY_AUTO_INVITES cap with
+    first invites (which the workflow sends first), so the mailbox total stays the same."""
+    return await _send_batch(db, limit, await _reminder_queue(db), reminder=True)
+
+
+async def _send_batch(db: AsyncSession, limit: int, queue: list[Business], reminder: bool) -> dict:
     import asyncio
     sent_today = await _sent_today(db, auto_only=True)
     limit = max(0, min(limit, DAILY_AUTO_INVITES - sent_today))
-    queue = await _invite_queue(db)
 
     sent, failed, streak = 0, 0, 0
     for b in queue[:limit]:
-        err = await _send_invite(db, b, None)
+        err = await _send_invite(db, b, None, reminder=reminder)
         if err is None:
             sent, streak = sent + 1, 0
         else:
@@ -366,6 +379,10 @@ async def _invite_queue(db: AsyncSession) -> list[Business]:
                Business.id.not_in(under_review))
         .order_by(case((City.slug == "hyderabad", 0), else_=1), City.name, Business.created_at)
     )).scalars().all()
+    return await _one_per_address(db, rows)
+
+
+async def _one_per_address(db: AsyncSession, rows) -> list[Business]:
     bounced = await _bounced_addresses(db)
     queue, seen = [], set()
     for b in rows:
@@ -373,6 +390,35 @@ async def _invite_queue(db: AsyncSession) -> list[Business]:
             seen.add(b.email)
             queue.append(b)
     return queue
+
+
+async def _reminder_queue(db: AsyncSession) -> list[Business]:
+    """Businesses due their one reminder: their address got exactly one claim email, at least
+    EMAIL_COOLDOWN ago, and nobody claimed/closed/unsubscribed since. Hyderabad first."""
+    from app.models.business_claim import BusinessClaim
+    per_address = (select(Business.email.label("email"), func.count().label("n"),
+                          func.max(BusinessOutreach.created_at).label("last"))
+                   .join(BusinessOutreach, BusinessOutreach.business_id == Business.id)
+                   .where(Business.email.is_not(None), BusinessOutreach.outcome == "email_sent")
+                   .group_by(Business.email).subquery())
+    due = select(per_address.c.email).where(
+        per_address.c.n == 1, per_address.c.last <= datetime.now(timezone.utc) - EMAIL_COOLDOWN)
+    closed = (select(Business.email)
+              .join(BusinessOutreach, BusinessOutreach.business_id == Business.id)
+              .where(Business.email.is_not(None),
+                     BusinessOutreach.outcome.in_(CLOSED) | (BusinessOutreach.note == UNSUBSCRIBED)))
+    claimed = select(Business.email).where(Business.email.is_not(None), Business.owner_id.is_not(None))
+    under_review = select(BusinessClaim.business_id).where(BusinessClaim.status == "pending")
+    emailed = select(BusinessOutreach.business_id).where(BusinessOutreach.outcome == "email_sent")
+    rows = (await db.execute(
+        select(Business).join(City, City.id == Business.city_id)
+        .where(Business.email.in_(due), Business.id.in_(emailed),   # remind the business we emailed
+               Business.deleted_at.is_(None), Business.owner_id.is_(None),
+               Business.email.not_in(closed), Business.email.not_in(claimed),
+               Business.id.not_in(under_review))
+        .order_by(case((City.slug == "hyderabad", 0), else_=1), City.name, Business.created_at)
+    )).scalars().all()
+    return await _one_per_address(db, rows)
 
 
 @router.get("/email-progress")
