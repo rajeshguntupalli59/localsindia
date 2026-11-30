@@ -360,13 +360,22 @@ async def test_reminder_once_only_to_due_unclaimed(client, admin_client, city, c
     due, too_soon, twice = biz("Due", "x@due"), biz("Soon", "x@soon"), biz("Twice", "x@twice")
     unsub, claimed, claimed_sib = biz("Unsub", "x@unsub"), biz("Claimed", "x@cl", owner=admin_user.id), biz("Sib", "x@cl")
     never = biz("Never emailed", "x@never")   # first-invite queue's job, not the reminder's
-    await _add(due, too_soon, twice, unsub, claimed, claimed_sib, never)
+    bounced, rejected, pending = biz("Bounced", "x@bounced"), biz("Rejected", "x@rejected"), biz("Pending", "x@pending")
+    await _add(due, too_soon, twice, unsub, claimed, claimed_sib, never, bounced, rejected, pending)
 
     def mail(b, when, note="Auto claim email"):
         return BusinessOutreach(business_id=b.id, outcome="email_sent", note=f"{note} to {b.email}", created_at=when)
+    from app.models.business_claim import BusinessClaim
+    from app.routers.business_outreach import BOUNCED
     await _add(mail(due, old), mail(too_soon, recent), mail(twice, old), mail(twice, old),
                mail(unsub, old), BusinessOutreach(business_id=unsub.id, outcome="not_interested", note=UNSUBSCRIBED),
-               mail(claimed_sib, old))
+               mail(claimed_sib, old),
+               # bounced (address left on the business, e.g. re-imported) - still never emailed
+               BusinessOutreach(business_id=bounced.id, outcome="email_sent",
+                                note=f"Auto claim email to {bounced.email}{BOUNCED}", created_at=old),
+               mail(rejected, old), mail(pending, old),
+               BusinessClaim(business_id=rejected.id, user_id=admin_user.id, method="documents", status="rejected"),
+               BusinessClaim(business_id=pending.id, user_id=admin_user.id, method="documents", status="pending"))
 
     r = await _run_reminders(client)
     assert [m["to"] for m in reminded] == [due.email]

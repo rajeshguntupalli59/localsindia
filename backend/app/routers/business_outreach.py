@@ -408,7 +408,8 @@ async def _reminder_queue(db: AsyncSession) -> list[Business]:
               .where(Business.email.is_not(None),
                      BusinessOutreach.outcome.in_(CLOSED) | (BusinessOutreach.note == UNSUBSCRIBED)))
     claimed = select(Business.email).where(Business.email.is_not(None), Business.owner_id.is_not(None))
-    under_review = select(BusinessClaim.business_id).where(BusinessClaim.status == "pending")
+    # any claim at all (under review OR rejected by admin) - Raj: never remind those
+    under_review = select(BusinessClaim.business_id)
     emailed = select(BusinessOutreach.business_id).where(BusinessOutreach.outcome == "email_sent")
     rows = (await db.execute(
         select(Business).join(City, City.id == Business.city_id)
