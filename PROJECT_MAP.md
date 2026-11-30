@@ -123,6 +123,11 @@ The original 5 cron-scheduled workflows were manually triggered and verified wor
 
 ## 6. Changelog (dated, most recent first — append here after notable sessions)
 
+### 2026-11-30 — Scanner bursts stalling backend (slow-response/5xx alerts)
+- Cause 1 (fixed): vulnerability scanners hit `www.localsindia.com/.env`, `/keycloak.json`… → treated as `[city]` slug. Layout's notFound() didn't stop it (Next renders layout + page in parallel), so each probe fired ~10 backend calls → 700–830 req/min bursts (e.g. 03:54, 08:24 UTC) → 10–30s responses + 5xx. Fix: `lib/cityGuard.ts` `assertKnownCity()` (slug regex + cached city list) called in `[city]/layout.tsx` + `(home)/page.tsx` page AND generateMetadata. Tests `cityGuard.test.ts` (4).
+- Cause 2 (NOT code): daily ~16:27 UTC host-level memory spike (plan 77%→97% for ~15 min) while app itself uses ~160 MB and Kudu also starves — Azure platform on B1 worker, same minute daily for 14+ days. Postgres healthy throughout. Options: B2 plan (~2× cost) or accept.
+- Cost check: Nov MTD $12.73 (App Service only); Azure Monitor alerts $0.
+
 ### 2026-11-23 — Security audit + open-redirect fix
 - Full attack-surface sweep (all routers). Backend SOUND: admin gating (role from DB via signed JWT), IDOR checks (tickets/uploads/notifications/payments/businesses all verify ownership), payment verify (HMAC constant-time + order bound to user + replay guard), no mass-assignment (/me, business/listing updates whitelist fields), JWT (sig + pinned alg + token-type), SQL injection safe (only structure interpolated, input bound), OTP brute-force lockout, CORS allowlist, no PII in public-profile, no committed secrets. Live probes: dev-login 403, cron no/ wrong secret 422/403, admin forged 401.
 - FIXED (frontend): open redirect — post-login `?redirect=` guard only checked `startsWith('/')`, so `//evil.com` / `/\evil.com` sent users off-site. New `lib/safeRedirect.ts` `safePath()` rejects `//`, `/\`, whitespace; wired into `auth/login/page.tsx`. Tests `safeRedirect.test.ts` (3).

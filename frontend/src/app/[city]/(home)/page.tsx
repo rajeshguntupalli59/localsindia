@@ -8,6 +8,7 @@ import { loadCitySeo } from '@/lib/seo';
 import CityHomeClient from './CityHomeClient';
 import CityExplore from '@/components/city-explore/CityExplore';
 import { serializeJsonLd } from '@/lib/jsonLd';
+import { assertKnownCity } from '@/lib/cityGuard';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'https://localsindia-backend-in.azurewebsites.net';
 
@@ -81,6 +82,7 @@ async function fetchBusinessSample(slug: string): Promise<unknown[] | null> {
 export async function generateMetadata(
   { params }: { params: { city: string } }
 ): Promise<Metadata> {
+  await assertKnownCity(params.city);
   const city = await fetchCity(params.city);
 
   // agents/seo_agent.py generates richer, city-specific copy + keywords for
@@ -139,6 +141,7 @@ async function getJson<T>(url: string, fallback: T): Promise<T> {
 }
 
 export default async function CityHomePage({ params }: { params: { city: string } }) {
+  await assertKnownCity(params.city);
   const [city, todayCount, trending, fresh, counts, allCities, localities, popular, events] = await Promise.all([
     fetchCity(params.city),
     fetchTodayCount(params.city),
